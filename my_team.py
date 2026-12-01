@@ -166,10 +166,11 @@ class FroschCaptureAgent(CaptureAgent):
         pos = game_state.get_agent_position(self.index)
         state = game_state.get_agent_state(self.index)
         # how much food we carry
-        carrying = state.num_carrying
+        #carrying = state.num_carrying
         # if we dont carry any, we dont need to return
-        if carrying == 0:
-            return False
+        #if carrying == 0:
+        #    print("should NOT return")
+        #    return False
 
         ghosts = self.get_dangerous_ghosts(game_state)
         for ghost in ghosts:
@@ -179,8 +180,10 @@ class FroschCaptureAgent(CaptureAgent):
             # checking if there is a visible ghost near us with a low timer
             # taking into consideration how much food we carry atm
             # if there is a ghost near, we should retreat now!!
-            if (distance*carrying) <= 20 and timer <= distance:
+            if distance <= 5 and timer <= distance:
+                print("SHOULD return")
                 return True            
+        print("should NOT return")
         return False
 
 
@@ -422,7 +425,7 @@ class OffensiveFroschAgent(FroschCaptureAgent):
             'ghost_adjacent': -1000,
             'ghost_proximity': -20,
             'in_dead_end': -20,
-            'return_home': -0.5,
+            'return_home': -0.2,
             'stop': -100,
             'reverse': -2,
         }
@@ -438,7 +441,26 @@ class DefensiveFroschAgent(FroschCaptureAgent):
  
     def choose_action(self, game_state):
         self.update_eaten_guess(game_state)
+        my_state = game_state.get_agent_state(self.index)
+        my_pos = game_state.get_agent_position(self.index)
+
         actions = game_state.get_legal_actions(self.index)
+
+        # all enemy pacmans on our side
+        invaders = [game_state.get_agent_state(i)
+                    for i in self.get_opponents(game_state)]
+        # all visible enemy pacmans on our side
+        invader_visible = any(e.is_pacman and e.get_position() is not None
+                              for e in invaders)
+
+        # if there was food eaten but no enemy visible and we are a ghost,
+        # we do astar to find the quickest path there
+        if (not invader_visible and self.last_eaten is not None
+                and not my_state.is_pacman):
+            plan = self.astar(game_state, my_pos, [self.last_eaten], [])
+            if plan:
+                return plan[0]
+
         values = [self.evaluate(game_state, a) for a in actions]
         max_value = max(values)
         best_actions = [a for a, v in zip(actions, values) if v == max_value]
