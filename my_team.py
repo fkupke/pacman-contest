@@ -55,7 +55,6 @@ class FroschCaptureAgent(CaptureAgent):
         self.fled = False
         self.avoid_pos = None
         self.last_eaten = None
-
         self.dead_ends = self.find_dead_ends(game_state)
 
         # position of own side
@@ -139,54 +138,6 @@ class FroschCaptureAgent(CaptureAgent):
         """
         return {'successor_score': 1.0}
 
-    def get_distance_to_own_side(self, game_state):
-        # own position
-        pos = game_state.get_agent_position(self.index)
-        # calculate the nearest boundary
-        distance_to_own_side = min(self.get_maze_distance(pos, boundary) 
-                                    for boundary in self.boundary)
-        return distance_to_own_side
-
-    def get_dangerous_ghosts(self, game_state):
-        my_pos = game_state.get_agent_position(self.index)
-        ghosts = []
-        for i in self.get_opponents(game_state):
-            enemy = game_state.get_agent_state(i)
-            pos = enemy.get_position()    
-            # check if enemy is visible and a ghost    
-            if pos is None or enemy.is_pacman:
-                continue  
-            # check is enemy is scared (for a long time to come)                  
-            if enemy.scared_timer >= self.get_maze_distance(my_pos, pos):
-                continue                     
-            ghosts.append(enemy)
-        return ghosts
-        
-    def should_return(self, game_state):
-        pos = game_state.get_agent_position(self.index)
-        state = game_state.get_agent_state(self.index)
-        # how much food we carry
-        #carrying = state.num_carrying
-        # if we dont carry any, we dont need to return
-        #if carrying == 0:
-        #    print("should NOT return")
-        #    return False
-
-        ghosts = self.get_dangerous_ghosts(game_state)
-        for ghost in ghosts:
-            ghost_pos = ghost.get_position()
-            distance = self.get_maze_distance(pos, ghost_pos)
-            timer = ghost.scared_timer
-            # checking if there is a visible ghost near us with a low timer
-            # taking into consideration how much food we carry atm
-            # if there is a ghost near, we should retreat now!!
-            if distance <= 5 and timer <= distance:
-                print("SHOULD return")
-                return True            
-        print("should NOT return")
-        return False
-
-
     # function to find dead ends
     def find_dead_ends(self, game_state):
         walls = game_state.get_walls()
@@ -197,35 +148,11 @@ class FroschCaptureAgent(CaptureAgent):
                 if walls[x][y]:
                     continue
                 wall_count = sum(walls[x + dx][y + dy] 
-                                 for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1)])
+                                    for dx, dy in [(1, 0), (-1, 0), (0, 1), (0, -1)])
                 if wall_count == 3:
                     dead_ends.add((x, y))
         return dead_ends
-
-    def is_enemy_side(self, pos):
-        return pos[0] > self.mid_x if self.red else pos[0] < self.mid_x
-
-    # this function updates the cooldown so that after pacman fled an enemy
-    # and arrived at its own side, it does not immediately return to the 
-    # other side again, because most of the time,
-    # the enemy is still waiting there
-    def update_cooldown(self, game_state):
-        state = game_state.get_agent_state(self.index)
-        pos = game_state.get_agent_position(self.index)
-        # this checks if the agent was pacman before and now is a ghost,
-        # but didn't spawn back at the start
-        # so basically it checks if the agent crossed the border to its side
-        if self.was_pacman and not state.is_pacman:
-            if pos != self.start and self.fled:
-                self.cooldown = 10
-                self.avoid_pos = pos
-            self.fled = False
-        elif self.cooldown > 0:
-            self.cooldown -= 1
-            if self.cooldown == 0:
-                self.avoid_pos = None
-        self.was_pacman = state.is_pacman
-
+    
 
     ################
     # path-finding #
@@ -262,6 +189,7 @@ class FroschCaptureAgent(CaptureAgent):
         # (so most of the time the nearest "node" on our home side)
         return min(self.get_maze_distance(pos, goal) for goal in goals)
 
+    # astar for path-finding
     def astar(self, game_state, start, goals, ghosts):
         walls = game_state.get_walls()
         goals = set(goals)
@@ -295,9 +223,7 @@ class FroschCaptureAgent(CaptureAgent):
     
 class OffensiveFroschAgent(FroschCaptureAgent):
     """
-  A reflex agent that seeks food. This is an agent
-  we give you to get an idea of what an offensive agent might look like,
-  but it is by no means the best or only way to build an offensive agent.
+  A reflex agent that seeks food and avoids ghosts.
   """
 
     def choose_action(self, game_state):
@@ -310,44 +236,55 @@ class OffensiveFroschAgent(FroschCaptureAgent):
         food = self.get_food(game_state).as_list()
         food_left = len(food)
 
+        timeleft = game_state.data.timeleft
+        my_moves_left = timeleft // 4
+        home_dist = min(self.get_maze_distance(my_pos, b) for b in self.boundary)
+
+        # if we are on the opponents side and there is a ghost near, we should flee
         if my_state.is_pacman and ghosts:
             d = min(self.get_maze_distance(my_pos, g.get_position()) for g in ghosts)
             if d <= 5:
                 self.fled = True
-    
-        if food_left <= 2:
-            best_dist = 9999
-            best_action = None
-            for action in actions:
-                successor = self.get_successor(game_state, action)
-                pos2 = successor.get_agent_position(self.index)
-                dist = self.get_maze_distance(self.start, pos2)
-                if dist < best_dist:
-                    best_action = action
-                    best_dist = dist
-            print(self.index, my_pos, 'mode=food<2', self.cooldown)
-            return best_action
 
+        # if there are only 2 foods left, we need to return to our side quickly
+        if food_left <= 2 and my_state.is_pacman:
+            plan = self.astar(game_state, my_pos, self.boundary, ghosts)
+            if plan:
+                return plan[0]
+
+        # if the time of the game is almost over and we still carry food,
+        # we should bring it back to our side
+        if my_state.is_pacman and my_state.num_carrying > 0 and my_moves_left <= home_dist + 4:
+            plan = self.astar(game_state, my_pos, self.boundary, ghosts)
+            if plan:
+                return plan[0]
+
+        # if we are in cooldown-mode and on our side, we should go to the next food
+        # but avoid the way we came because enemies could be waiting there
         if self.cooldown > 0 and not my_state.is_pacman and food:
             plan = self.astar(game_state, my_pos, food, ghosts)
             if plan:
-                print(self.index, my_pos, 'mode=cooldown', self.cooldown)
                 return plan[0]
 
         
         if my_state.is_pacman and self.should_return(game_state):
+            # before fleeing, check if there is a capsule close that we could eat
+            cap = self.get_capsule_target(game_state)
+            if cap is not None:
+                plan = self.astar(game_state, my_pos, [cap], ghosts)
+                if plan:
+                    return plan[0]
+            # if there is no capsule reachable in time, flee to our own side with astar
             if ghosts:
                 self.fled = True
             plan = self.astar(game_state, my_pos, self.boundary, ghosts)
             if plan:
-                print(self.index, my_pos, 'mode=flee', self.cooldown)
                 return plan[0]
 
-
+        # otherwise normal evaluation 
         values = [self.evaluate(game_state, a) for a in actions]
         max_value = max(values)
         best_actions = [a for a, v in zip(actions, values) if v == max_value]
-        print(self.index, my_pos, 'mode=eval', self.cooldown)
         return random.choice(best_actions)
 
     
@@ -357,6 +294,20 @@ class OffensiveFroschAgent(FroschCaptureAgent):
         my_state = successor.get_agent_state(self.index)
         pos = my_state.get_position()
         foods = self.get_food(successor).as_list()
+        near_border = self.get_distance_to_own_side(game_state) <= 1
+
+        # this is to avoid that we cross the border 
+        # and run straight into an enemy
+        danger = 0
+        if near_border:
+            for i in self.get_opponents(successor):
+                st = successor.get_agent_state(i)
+                st_pos = st.get_position()
+                if st_pos is None or st.scared_timer > 2:
+                    continue
+                if self.get_maze_distance(pos, st_pos) <= 2:
+                    danger = 1
+        features['border_danger'] = danger
 
         # the less food left, the better
         features['successor_score'] = -len(foods) 
@@ -387,7 +338,6 @@ class OffensiveFroschAgent(FroschCaptureAgent):
             if capsules:
                 features['distance_to_capsule'] = min(
                     self.get_maze_distance(pos, c) for c in capsules)
- 
         
         carrying = my_state.num_carrying
         if carrying > 0 and my_state.is_pacman:
@@ -408,35 +358,120 @@ class OffensiveFroschAgent(FroschCaptureAgent):
             # food doesnt matter anymore, we need to return to our side asap
             # or get a capsule
             return {
-                    'successor_score': 100,
+                    'successor_score': 0,
                     'distance_to_food': 0,
                     'distance_to_capsule': -10,
-                    'ghost_adjacent': -1000,
                     'ghost_proximity': -50,
+                    'ghost_next': -10000,
                     'in_dead_end': -50,
                     'return_home': -3,
                     'stop': -100,
                     'reverse': -2,
+                    'border_danger': -1000,
                     }
+        # normal weights (food matters but we still shouldnt run into ghosts)
         return {
             'successor_score': 100,
             'distance_to_food': -3,
-            'distance_to_capsule': -2,
-            'ghost_adjacent': -1000,
+            'distance_to_capsule': 0,
             'ghost_proximity': -20,
-            'in_dead_end': -20,
+            'ghost_next': -10000,
+            'in_dead_end': -10,
             'return_home': -0.2,
             'stop': -100,
             'reverse': -2,
+            'border_danger': -1000,
         }
+
+    def get_distance_to_own_side(self, game_state):
+        # own position
+        pos = game_state.get_agent_position(self.index)
+        # calculate the nearest boundary
+        distance_to_own_side = min(self.get_maze_distance(pos, boundary) 
+                                    for boundary in self.boundary)
+        return distance_to_own_side
+
+    def get_dangerous_ghosts(self, game_state):
+        my_pos = game_state.get_agent_position(self.index)
+        ghosts = []
+        for i in self.get_opponents(game_state):
+            enemy = game_state.get_agent_state(i)
+            pos = enemy.get_position()    
+            # check if enemy is visible and a ghost    
+            if pos is None or enemy.is_pacman:
+                continue  
+            # check is enemy is scared (for a long time to come)                  
+            if enemy.scared_timer >= self.get_maze_distance(my_pos, pos):
+                continue                     
+            ghosts.append(enemy)
+        return ghosts
+
+
+    def should_return(self, game_state):
+        pos = game_state.get_agent_position(self.index)
+        ghosts = self.get_dangerous_ghosts(game_state)
+
+        for ghost in ghosts:
+            ghost_pos = ghost.get_position()
+            distance = self.get_maze_distance(pos, ghost_pos)
+            timer = ghost.scared_timer
+            # checking if there is a visible ghost near us with a low timer
+            # if there is a ghost near, we should retreat now!!
+            if distance <= 5 and timer <= distance:
+                return True            
+        return False
+
+    # determine if we are on enemy terretory
+    def is_enemy_side(self, pos):
+        return pos[0] > self.mid_x if self.red else pos[0] < self.mid_x
+
+    # this function updates the cooldown so that after pacman fled an enemy
+    # and arrived at its own side, it does not immediately return to the 
+    # other side again, because most of the time,
+    # the enemy is still waiting there
+    def update_cooldown(self, game_state):
+        state = game_state.get_agent_state(self.index)
+        pos = game_state.get_agent_position(self.index)
+        # this checks if the agent was pacman before and now is a ghost,
+        # but didn't spawn back at the start
+        # so basically it checks if the agent crossed the border to its side
+        # and thus fled successfully
+        if self.was_pacman and not state.is_pacman:
+            if pos != self.start and self.fled:
+                self.cooldown = 10
+                self.avoid_pos = pos
+            self.fled = False
+        elif self.cooldown > 0:
+            self.cooldown -= 1
+            if self.cooldown == 0:
+                self.avoid_pos = None
+        self.was_pacman = state.is_pacman
+
+    # determine if there is a capsule near by 
+    # that we could reach before the ghosts
+    def get_capsule_target(self, game_state):
+        my_pos = game_state.get_agent_position(self.index)
+        capsules = self.get_capsules(game_state)
+        ghosts = self.get_dangerous_ghosts(game_state)
+        if not capsules or not ghosts:
+            return None
+
+        best, best_margin = None, 0
+        for cap in capsules:
+            my_dist = self.get_maze_distance(my_pos, cap)
+            ghost_dist = min(self.get_maze_distance(g.get_position(), cap) for g in ghosts)
+            # how much closer to the capsule we are compared to the ghost
+            margin = ghost_dist - my_dist
+            # check if we reach the capsule before the ghost
+            # and that its not too far away
+            if margin >= 2 and my_dist <= 8 and margin > best_margin:
+                best, best_margin = cap, margin
+        return best
 
         
 class DefensiveFroschAgent(FroschCaptureAgent):
     """
-    A reflex agent that keeps its side Pacman-free. Again,
-    this is to give you an idea of what a defensive agent
-    could be like.  It is not the best or only way to make
-    such an agent.
+    A reflex agent that keeps its side Pacman-free.
     """
  
     def choose_action(self, game_state):
@@ -520,7 +555,7 @@ class DefensiveFroschAgent(FroschCaptureAgent):
             features['patrol_distance'] = self.get_maze_distance(
                 my_pos, self.get_patrol_target(game_state))
 
-        # to stop pacman from oscillating
+        # to stop pacman from oscillating, stopping and reversing are punished
         if action == Directions.STOP:
             features['stop'] = 1
         rev = Directions.REVERSE[game_state.get_agent_state(self.index).configuration.direction]
