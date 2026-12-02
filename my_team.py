@@ -57,6 +57,10 @@ class FroschCaptureAgent(CaptureAgent):
         self.last_eaten = None
         self.dead_ends = self.find_dead_ends(game_state)
 
+        self.turn = 0
+        self.danger_y = None
+        self.danger_until = 0 
+
         # position of own side
         walls = game_state.get_walls()
         width, height = walls.width, walls.height
@@ -227,6 +231,8 @@ class OffensiveFroschAgent(FroschCaptureAgent):
   """
 
     def choose_action(self, game_state):
+        self.turn += 1
+
         self.update_cooldown(game_state)
         actions = game_state.get_legal_actions(self.index)
         my_state = game_state.get_agent_state(self.index)
@@ -239,6 +245,12 @@ class OffensiveFroschAgent(FroschCaptureAgent):
         timeleft = game_state.data.timeleft
         my_moves_left = timeleft // 4
         home_dist = min(self.get_maze_distance(my_pos, b) for b in self.boundary)
+
+        if not my_state.is_pacman:
+            near_border = min(self.get_maze_distance(my_pos, b) for b in self.boundary) <= 2
+            if near_border and self.opponent_waiting(game_state, my_pos):
+                self.danger_y = my_pos[1]
+                self.danger_until = self.turn + 15
 
         # if we are on the opponents side and there is a ghost near, we should flee
         if my_state.is_pacman and ghosts:
@@ -258,6 +270,18 @@ class OffensiveFroschAgent(FroschCaptureAgent):
             plan = self.astar(game_state, my_pos, self.boundary, ghosts)
             if plan:
                 return plan[0]
+
+        # this is to avoid that pacman keeps trying to enter the opponent's side
+        # through the same entry and always gets border danger
+        # because the opponent is waiting for him
+        if (not my_state.is_pacman and self.turn < self.danger_until):
+            # pick an entry to the opponent's side thats far away from the one we just tried
+            entries = [b for b in self.boundary if abs(b[1] - self.danger_y) > 4]
+            if entries and my_pos not in entries:
+                plan = self.astar(game_state, my_pos, entries, ghosts)
+                if plan:
+                    print(self.index, my_pos, 'mode=other_entry')
+                    return plan[0]
 
         # if we are in cooldown-mode and on our side, we should go to the next food
         # but avoid the way we came because enemies could be waiting there
@@ -467,6 +491,18 @@ class OffensiveFroschAgent(FroschCaptureAgent):
             if margin >= 2 and my_dist <= 8 and margin > best_margin:
                 best, best_margin = cap, margin
         return best
+
+    # checks if there is a ghost within 4 fields around us
+    def opponent_waiting(self, game_state, my_pos):
+        radius = 4
+        for ghost in self.get_dangerous_ghosts(game_state):
+            ghost_pos = ghost.get_position()
+            # check that enemy is a visible ghost
+            if ghost_pos is None:
+                continue  
+            if self.get_maze_distance(my_pos, ghost_pos) <= radius:
+                return True
+        return False
 
         
 class DefensiveFroschAgent(FroschCaptureAgent):
